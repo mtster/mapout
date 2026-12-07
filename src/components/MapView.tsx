@@ -36,6 +36,7 @@ interface Props {
   isRouteOverview?: boolean;
   onUserPanOrZoom?: () => void;
   targetHeading?: number | null;
+  currentSpeed?: number;
   standardNavZoom?: number;
   recenterTrigger?: number;
   onBearingChange?: (bearing: number) => void;
@@ -58,6 +59,7 @@ export const MapView: React.FC<Props> = ({
   isRouteOverview = false,
   onUserPanOrZoom,
   targetHeading,
+  currentSpeed,
   standardNavZoom = 17,
   recenterTrigger,
   onBearingChange,
@@ -467,6 +469,7 @@ export const MapView: React.FC<Props> = ({
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
+    const effectiveSpeed = typeof currentSpeed === 'number' && isNavigating ? currentSpeed : userLocation?.speed;
     updateUserLocationMarker(
       map,
       userMarkerRef,
@@ -474,12 +477,12 @@ export const MapView: React.FC<Props> = ({
       activeNavLocation,
       isNavigating,
       targetHeading,
-      userLocation?.speed,
+      effectiveSpeed,
       indexedRoute,
       activeNavRouteDist,
       handleMarkerFrame
     );
-  }, [userLocation, activeNavLocation, activeNavRouteDist, indexedRoute, isNavigating, targetHeading, handleMarkerFrame]);
+  }, [userLocation, activeNavLocation, activeNavRouteDist, indexedRoute, isNavigating, targetHeading, currentSpeed, handleMarkerFrame]);
 
   // 5. Render and update Destination marker
   useEffect(() => {
@@ -507,7 +510,7 @@ export const MapView: React.FC<Props> = ({
     if (!targetCoord) return;
 
     // Quantize key (~1.1m pos, 2-deg heading) so tiny parked GPS jitter doesn't trigger endless easeTo repaint loops
-    const qHeading = typeof targetHeading === 'number' ? Math.round(targetHeading / 2) * 2 : 'null';
+    const qHeading = typeof targetHeading === 'number' ? Math.round(targetHeading) : 'null';
     const camKey = `${targetCoord[0].toFixed(5)},${targetCoord[1].toFixed(5)},${qHeading},${standardNavZoom}`;
     if (lastFollowCameraKeyRef.current === camKey) return;
     lastFollowCameraKeyRef.current = camKey;

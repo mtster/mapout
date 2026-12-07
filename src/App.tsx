@@ -198,6 +198,7 @@ export default function App() {
         isRouteOverview={isRouteOverview}
         onUserPanOrZoom={handleUserPanOrZoom}
         targetHeading={currentNavHeading}
+        currentSpeed={currentSpeed}
         standardNavZoom={STANDARD_NAV_ZOOM[travelMode]}
         recenterTrigger={recenterTrigger}
         onBearingChange={setBearing}

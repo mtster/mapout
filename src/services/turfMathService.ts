@@ -319,12 +319,17 @@ export function getHeadingAtRouteDistance(indexed: IndexedRoute, distMeters: num
 }
 
 /**
- * Snaps a GPS position to an IndexedRoute in a single Turf pass, returning
- * exact distance along the route, remaining distance, off-route distance, and tangent heading.
+ * Snaps a GPS position to an IndexedRoute, returning exact distance along the route,
+ * remaining distance, off-route distance, and tangent heading.
+ * When `prevDistAlongMeters` and `userHeading` are provided, evaluates a local corridor
+ * around the previous position with heading-alignment weighting so 90-degree turns
+ * lock immediately onto the outgoing road leg instead of lingering on the pre-turn street.
  */
 export function snapPointToIndexedRoute(
   currentPos: LatLng,
-  indexed: IndexedRoute
+  indexed: IndexedRoute,
+  userHeading?: number | null,
+  prevDistAlongMeters?: number | null
 ): {
   snappedPos: LatLng;
   distAlongMeters: number;
@@ -333,6 +338,87 @@ export function snapPointToIndexedRoute(
   routeTangent: number | null;
 } {
   try {
+    const { geometry, cumDistMeters, totalMeters } = indexed;
+    const hasHeading = typeof userHeading === 'number' && !isNaN(userHeading);
+    const hasPrev =
+      typeof prevDistAlongMeters === 'number' && !isNaN(prevDistAlongMeters) && prevDistAlongMeters >= 0;
+
+    // Fast heading-aware local corridor scan when tracking continuously along route
+    if (hasPrev && geometry.length >= 2) {
+      const minWindow = Math.max(0, (prevDistAlongMeters as number) - 55);
+      const maxWindow = Math.min(totalMeters, (prevDistAlongMeters as number) + 260);
+      const startSeg = Math.max(0, findSegmentIndexForDistance(cumDistMeters, minWindow));
+      const endSeg = Math.min(geometry.length - 2, findSegmentIndexForDistance(cumDistMeters, maxWindow) + 1);
+
+      const lat = currentPos[0];
+      const lng = currentPos[1];
+      const cosLat = Math.max(0.25, Math.cos((lat * Math.PI) / 180));
+      const METERS_PER_DEG = 111194.93;
+
+      let bestScore = Infinity;
+      let bestDistMeters = Infinity;
+      let bestDistAlong = 0;
+      let bestPos: LatLng = geometry[0];
+
+      for (let i = startSeg; i <= endSeg; i++) {
+        const p1 = geometry[i];
+        const p2 = geometry[i + 1];
+        const abx = (p2[1] - p1[1]) * cosLat * METERS_PER_DEG;
+        const aby = (p2[0] - p1[0]) * METERS_PER_DEG;
+        const apx = (lng - p1[1]) * cosLat * METERS_PER_DEG;
+        const apy = (lat - p1[0]) * METERS_PER_DEG;
+        const abLen2 = abx * abx + aby * aby;
+
+        const t = abLen2 > 1e-6 ? Math.max(0, Math.min(1, (apx * abx + apy * aby) / abLen2)) : 0;
+        const dx = apx - abx * t;
+        const dy = apy - aby * t;
+        const segDistMeters = Math.hypot(dx, dy);
+
+        const segLenMeters = cumDistMeters[i + 1] - cumDistMeters[i];
+        const candidateDistAlong = cumDistMeters[i] + segLenMeters * t;
+
+        // Heading alignment bonus/penalty near intersections
+        let penalty = 0;
+        if (hasHeading && abLen2 > 0.25) {
+          const segBearing = ((Math.atan2(abx, aby) * 180) / Math.PI + 360) % 360;
+          const angleDiff = Math.abs(getShortestAngleDiff(userHeading as number, segBearing));
+          if (angleDiff > 35 && angleDiff <= 105) {
+            penalty += ((angleDiff - 35) / 70) * 18;
+          } else if (angleDiff > 105) {
+            penalty += 22;
+          }
+        }
+
+        // Mild preference against jittering backwards at intersections
+        if (candidateDistAlong < (prevDistAlongMeters as number) - 8) {
+          penalty += 4;
+        }
+
+        const score = segDistMeters + penalty;
+        if (score < bestScore) {
+          bestScore = score;
+          bestDistMeters = segDistMeters;
+          bestDistAlong = candidateDistAlong;
+          bestPos = [p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t];
+        }
+      }
+
+      // Use local winner if within 55m of the corridor; otherwise fall through to global Turf check
+      if (bestDistMeters <= 55) {
+        const clampedDistAlong = Math.max(0, Math.min(totalMeters, bestDistAlong));
+        const remainingDistanceMeters = Math.max(0, Math.round(totalMeters - clampedDistAlong));
+        const routeTangent = getHeadingAtRouteDistance(indexed, clampedDistAlong);
+
+        return {
+          snappedPos: bestPos,
+          distAlongMeters: clampedDistAlong,
+          remainingDistanceMeters,
+          offRouteDistance: Math.round(bestDistMeters),
+          routeTangent,
+        };
+      }
+    }
+
     const pt = turf.point([currentPos[1], currentPos[0]]);
     const nearest = turf.nearestPointOnLine(indexed.line, pt, { units: 'meters' });
     const offRouteDistance = Math.round(nearest.properties.dist ?? 0);

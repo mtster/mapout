@@ -250,12 +250,15 @@ export function followNavigationCamera(
   targetCoord: LatLng,
   targetHeading: number | null | undefined,
   standardNavZoom: number,
-  durationMs = 1000
+  durationMs = 800
 ) {
   const currentBearing = map.getBearing();
   let bearingToUse = currentBearing;
   if (typeof targetHeading === 'number' && !isNaN(targetHeading)) {
-    bearingToUse = smoothAngle(currentBearing, targetHeading, 0.45);
+    const absDiff = Math.abs((((targetHeading - currentBearing) % 360) + 540) % 360 - 180);
+    // Dampen minor straight-road jitter while rotating swiftly around corners
+    const turnFactor = absDiff >= 20 ? Math.min(0.88, 0.58 + (absDiff / 120) * 0.32) : 0.48;
+    bearingToUse = smoothAngle(currentBearing, targetHeading, turnFactor);
   }
 
   // Balanced positioning: ~52% from top, ~48% from bottom
@@ -268,7 +271,7 @@ export function followNavigationCamera(
     bearing: bearingToUse,
     pitch: 48,
     padding: { top: navTopPadding, bottom: 0, left: 0, right: 0 },
-    duration: durationMs,
+    duration: Math.min(durationMs, 820),
     easing: (t) => t, // Constant velocity linear pacing
   });
 }

@@ -93,6 +93,7 @@ export function useNavigationEngine({
   const watchIdRef = useRef<number | null>(null);
   const simulationTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const simDistMetersRef = useRef(0);
+  const lastSnappedDistRef = useRef<number | null>(null);
 
   // Route overview zoom-out mode during navigation
   const [isRouteOverview, setIsRouteOverview] = useState(false);
@@ -114,6 +115,7 @@ export function useNavigationEngine({
     prevGpsCoordsRef.current = null;
     prevGpsTimestampRef.current = 0;
     wrongDirectionCounterRef.current = 0;
+    lastSnappedDistRef.current = null;
     voiceGuidance.stop();
 
     if (simulationTimerRef.current) {
@@ -262,8 +264,13 @@ export function useNavigationEngine({
         if (currentRoute && currentRoute.geometry && indexed && dest) {
           const destCoords: LatLng = [dest.lat, dest.lng];
 
-          // 1. Single-pass Turf snapping onto IndexedRoute
-          const snap = snapPointToIndexedRoute(rawCoords, indexed);
+          // 1. Heading-aware local-corridor Turf snapping onto IndexedRoute
+          const snap = snapPointToIndexedRoute(
+            rawCoords,
+            indexed,
+            userHeading,
+            lastSnappedDistRef.current
+          );
           const offDist = snap.offRouteDistance;
           const routeTangent = snap.routeTangent;
 
@@ -306,9 +313,22 @@ export function useNavigationEngine({
             // LOCKED TO ROUTE: snapped directly on the route polyline & tracked by distance along Turf path
             displayPos = snap.snappedPos;
             routeDist = snap.distAlongMeters;
+            lastSnappedDistRef.current = snap.distAlongMeters;
 
             if (routeTangent !== null) {
-              roadHeading = routeTangent;
+              // If user is actively turning (>= 8 km/h and live GPS heading diverged 25-100 deg from tangent),
+              // blend live course heading immediately so the cone & camera rotate with the steering wheel
+              if (userHeading !== null && speedKmh >= 8) {
+                const turnDiff = Math.abs(getShortestAngleDiff(routeTangent, userHeading));
+                if (turnDiff >= 25 && turnDiff <= 100) {
+                  const blend = (routeTangent + getShortestAngleDiff(routeTangent, userHeading) * 0.6 + 360) % 360;
+                  roadHeading = blend;
+                } else {
+                  roadHeading = routeTangent;
+                }
+              } else {
+                roadHeading = routeTangent;
+              }
             } else if (userHeading !== null) {
               roadHeading = userHeading;
             }
@@ -316,10 +336,11 @@ export function useNavigationEngine({
             // Truly off route or driving in wrong direction: display raw GPS location and true user travel heading
             displayPos = rawCoords;
             routeDist = null;
+            lastSnappedDistRef.current = null;
             roadHeading = userHeading;
           }
 
-          // Skip redundant React renders when parked / stopped at traffic light and snapped position hasn't moved
+          // Skip redundant React renders only when effectively identical (< 0.15m)
           setActiveNavLocation((prev) => {
             if (
               prev &&
@@ -331,7 +352,7 @@ export function useNavigationEngine({
             return displayPos;
           });
           setActiveNavRouteDist((prev) => {
-            if (prev !== null && routeDist !== null && Math.abs(prev - routeDist) < 0.35) {
+            if (prev !== null && routeDist !== null && Math.abs(prev - routeDist) < 0.15) {
               return prev;
             }
             return routeDist;
@@ -395,6 +416,7 @@ export function useNavigationEngine({
                   setTargetArrivalTimestamp(Date.now() + newRoute.duration * 1000);
                   setActiveNavLocation(newRoute.geometry[0]);
                   setActiveNavRouteDist(0);
+                  lastSnappedDistRef.current = 0;
                   wasSnappedRef.current = true;
                   wrongDirectionCounterRef.current = 0;
                   if (newRoute.steps.length > 0) {
@@ -432,7 +454,8 @@ export function useNavigationEngine({
         if (err.code === 3 /* TIMEOUT */) return;
         console.warn('Navigation GPS watch error:', err.message);
       },
-      { enableHighAccuracy: true, timeout: 15000, maximumAge: 1000 }
+      // maximumAge: 0 prevents iOS/Safari from serving cached coordinates up to 1s old
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
     );
   }, [setUserLocation, setRemainingDistance, setRemainingDuration, setRoute, setTargetArrivalTimestamp, stopNavigation]);
 
@@ -458,6 +481,7 @@ export function useNavigationEngine({
       prevGpsCoordsRef.current = null;
       prevGpsTimestampRef.current = 0;
       wrongDirectionCounterRef.current = 0;
+      lastSnappedDistRef.current = null;
       setRemainingDistance(currentRoute.distance);
       setRemainingDuration(currentRoute.duration);
 
@@ -472,10 +496,15 @@ export function useNavigationEngine({
 
       // Initialize starting route position immediately
       if (!simulated && userLocation && indexedRouteRef.current) {
-        const initSnap = snapPointToIndexedRoute([userLocation.lat, userLocation.lng], indexedRouteRef.current);
+        const initSnap = snapPointToIndexedRoute(
+          [userLocation.lat, userLocation.lng],
+          indexedRouteRef.current,
+          userLocation.heading
+        );
         if (initSnap.offRouteDistance <= 65) {
           setActiveNavLocation(initSnap.snappedPos);
           setActiveNavRouteDist(initSnap.distAlongMeters);
+          lastSnappedDistRef.current = initSnap.distAlongMeters;
         } else {
           setActiveNavLocation([userLocation.lat, userLocation.lng]);
           setActiveNavRouteDist(null);
@@ -483,6 +512,7 @@ export function useNavigationEngine({
       } else {
         setActiveNavLocation(currentRoute.geometry[0]);
         setActiveNavRouteDist(0);
+        lastSnappedDistRef.current = 0;
       }
 
       setIsVoiceEnabled(false);
