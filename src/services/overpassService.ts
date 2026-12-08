@@ -14,12 +14,33 @@ export interface MapViewportBounds {
 }
 
 const OVERPASS_ENDPOINTS = [
+  'https://maps.mail.ru/osm/tools/overpass/api/interpreter',
   'https://overpass-api.de/api/interpreter',
-  'https://overpass.kumi.systems/api/interpreter',
+  'https://overpass.private.coffee/api/interpreter',
   'https://lz4.overpass-api.de/api/interpreter',
 ];
 
 const photoCache = new Map<string, string[]>();
+const overpassResultCache = new Map<string, { timestamp: number; places: VenuePlace[] }>();
+const OVERPASS_CACHE_TTL_MS = 2 * 60 * 1000;
+
+function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new DOMException('Aborted', 'AbortError'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new DOMException('Aborted', 'AbortError'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
 
 const DAY_NAMES_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 const OSM_DAY_MAP: Record<string, number> = {
@@ -391,12 +412,11 @@ function buildOverpassQuery(query: string, bbox: string): string {
     lower === 'კაფე' ||
     lower === 'ყავა'
   ) {
-    return `[out:json][timeout:14];
+    return `[out:json][timeout:14][bbox:${bbox}];
 (
-  nwr["amenity"~"^(cafe|coffee_shop)$"](${bbox});
-  nwr["cuisine"~"coffee",i](${bbox});
+  nw["amenity"~"^(cafe|coffee_shop)$"];
 );
-out center tags 40;`;
+out center tags 35;`;
   }
 
   if (
@@ -406,11 +426,11 @@ out center tags 40;`;
     lower === 'restaurants' ||
     lower === 'რესტორანი'
   ) {
-    return `[out:json][timeout:14];
+    return `[out:json][timeout:14][bbox:${bbox}];
 (
-  nwr["amenity"~"^(restaurant|fast_food|cafe|food_court|pub|bar)$"](${bbox});
+  nw["amenity"~"^(restaurant|fast_food|cafe|food_court|pub|bar)$"];
 );
-out center tags 40;`;
+out center tags 35;`;
   }
 
   if (
@@ -422,11 +442,11 @@ out center tags 40;`;
     lower === 'ev charger' ||
     lower === 'ბენზინი'
   ) {
-    return `[out:json][timeout:14];
+    return `[out:json][timeout:14][bbox:${bbox}];
 (
-  nwr["amenity"~"^(fuel|charging_station)$"](${bbox});
+  nw["amenity"~"^(fuel|charging_station)$"];
 );
-out center tags 40;`;
+out center tags 35;`;
   }
 
   if (
@@ -436,11 +456,11 @@ out center tags 40;`;
     lower === 'supermarket' ||
     lower === 'მარკეტი'
   ) {
-    return `[out:json][timeout:14];
+    return `[out:json][timeout:14][bbox:${bbox}];
 (
-  nwr["shop"~"^(supermarket|convenience|grocery|department_store|greengrocer)$"](${bbox});
+  nw["shop"~"^(supermarket|convenience|grocery|department_store|greengrocer)$"];
 );
-out center tags 40;`;
+out center tags 35;`;
   }
 
   if (
@@ -450,57 +470,67 @@ out center tags 40;`;
     lower === 'nature' ||
     lower === 'პარკი'
   ) {
-    return `[out:json][timeout:14];
+    return `[out:json][timeout:14][bbox:${bbox}];
 (
-  nwr["leisure"~"^(park|garden|nature_reserve|playground)$"](${bbox});
+  nw["leisure"~"^(park|garden|nature_reserve|playground)$"];
 );
-out center tags 40;`;
+out center tags 35;`;
   }
 
   if (lower === 'pharmacy' || lower === 'drugstore' || lower === 'აფთიაქი') {
-    return `[out:json][timeout:14];
+    return `[out:json][timeout:14][bbox:${bbox}];
 (
-  nwr["amenity"="pharmacy"](${bbox});
+  nw["amenity"="pharmacy"];
 );
-out center tags 40;`;
+out center tags 35;`;
   }
 
   if (lower === 'hotel' || lower === 'hotels' || lower === 'სასტუმრო') {
-    return `[out:json][timeout:14];
+    return `[out:json][timeout:14][bbox:${bbox}];
 (
-  nwr["tourism"~"^(hotel|hostel|guest_house|apartment)$"](${bbox});
+  nw["tourism"~"^(hotel|hostel|guest_house|apartment)$"];
 );
-out center tags 40;`;
+out center tags 35;`;
   }
 
   if (lower === 'atm' || lower === 'bank' || lower === 'banks' || lower === 'ბანკი') {
-    return `[out:json][timeout:14];
+    return `[out:json][timeout:14][bbox:${bbox}];
 (
-  nwr["amenity"~"^(bank|atm)$"](${bbox});
+  nw["amenity"~"^(bank|atm)$"];
 );
-out center tags 40;`;
+out center tags 35;`;
   }
 
   if (lower === 'hospital' || lower === 'clinic' || lower === 'კლინიკა') {
-    return `[out:json][timeout:14];
+    return `[out:json][timeout:14][bbox:${bbox}];
 (
-  nwr["amenity"~"^(hospital|clinic|doctors)$"](${bbox});
+  nw["amenity"~"^(hospital|clinic|doctors)$"];
 );
-out center tags 40;`;
+out center tags 35;`;
   }
 
   const pattern = buildBrandSpellingPattern(query);
-  return `[out:json][timeout:14];
+  // IMPORTANT: Avoid key-regex filters like [~"^(name|brand)$"~"..."] which bypass Overpass indexes
+  // and cause full-bbox tag scans (504 timeouts). Filter on exact indexed keys & POI way tags instead.
+  return `[out:json][timeout:14][bbox:${bbox}];
 (
-  nwr[~"^(name|name:en|name:ka|brand|brand:en|brand:ka|operator|short_name)$"~"${pattern}",i](${bbox});
-  nwr["cuisine"~"${pattern}",i](${bbox});
+  node["name"~"${pattern}",i];
+  node["brand"~"${pattern}",i];
+  node["name:en"~"${pattern}",i];
+  node["cuisine"~"${pattern}",i];
+  way["amenity"]["name"~"${pattern}",i];
+  way["amenity"]["brand"~"${pattern}",i];
+  way["shop"]["name"~"${pattern}",i];
+  way["shop"]["brand"~"${pattern}",i];
+  way["tourism"]["name"~"${pattern}",i];
+  way["leisure"]["name"~"${pattern}",i];
 );
-out center tags 40;`;
+out center tags 35;`;
 }
 
 function clampBoundingBox(bounds: MapViewportBounds): MapViewportBounds {
-  const MAX_LAT_SPAN = 0.24; // ~26km max viewport span so Overpass never times out when zoomed out
-  const MAX_LNG_SPAN = 0.30;
+  const MAX_LAT_SPAN = 0.16; // ~18km max span to keep Overpass scans fast & responsive
+  const MAX_LNG_SPAN = 0.22;
   const centerLat = (bounds.south + bounds.north) * 0.5;
   const centerLng = (bounds.west + bounds.east) * 0.5;
   const latSpan = Math.min(Math.max(bounds.north - bounds.south, 0.015), MAX_LAT_SPAN);
@@ -512,6 +542,68 @@ function clampBoundingBox(bounds: MapViewportBounds): MapViewportBounds {
     west: centerLng - lngSpan * 0.5,
     east: centerLng + lngSpan * 0.5,
   };
+}
+
+async function fetchOverpassEndpoint(
+  endpoint: string,
+  ql: string,
+  callerSignal?: AbortSignal,
+  timeoutMs = 15000
+): Promise<any> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+  const onCallerAbort = () => controller.abort();
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      clearTimeout(timeoutId);
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        // Keep headers strictly CORS-safelisted and avoid Accept: application/json (406 on some mirrors)
+        'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      },
+      body: `data=${encodeURIComponent(ql)}`,
+      signal: controller.signal,
+    });
+
+    if (!res.ok) {
+      throw new Error(`Overpass HTTP ${res.status} (${endpoint})`);
+    }
+
+    const rawText = await res.text();
+    const trimmedText = rawText.trim();
+    if (!trimmedText.startsWith('{')) {
+      throw new Error(`Overpass returned non-JSON response (${endpoint})`);
+    }
+
+    const parsed = JSON.parse(trimmedText);
+    if (!parsed || !Array.isArray(parsed.elements)) {
+      throw new Error(`Overpass missing elements array (${endpoint})`);
+    }
+    // Note: if Overpass hit a partial remark/timeout with 0 elements, treat as retryable failure
+    if (parsed.remark && parsed.elements.length === 0) {
+      throw new Error(`Overpass remark: ${parsed.remark}`);
+    }
+    return parsed;
+  } catch (err: any) {
+    if (callerSignal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+    if (err?.name === 'AbortError') {
+      throw new Error(`Overpass timeout after ${timeoutMs}ms (${endpoint})`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+  }
 }
 
 /**
@@ -530,6 +622,13 @@ export async function searchPlacesInBounds(
 
   const safeBounds = clampBoundingBox(bounds);
   const bboxStr = `${safeBounds.south.toFixed(5)},${safeBounds.west.toFixed(5)},${safeBounds.north.toFixed(5)},${safeBounds.east.toFixed(5)}`;
+  const cacheKey = `${trimmed.toLowerCase()}|${safeBounds.south.toFixed(2)},${safeBounds.west.toFixed(2)},${safeBounds.north.toFixed(2)},${safeBounds.east.toFixed(2)}`;
+
+  const cached = overpassResultCache.get(cacheKey);
+  if (cached && Date.now() - cached.timestamp < OVERPASS_CACHE_TTL_MS) {
+    return cached.places;
+  }
+
   const ql = buildOverpassQuery(trimmed, bboxStr);
 
   let data: any = null;
@@ -538,27 +637,21 @@ export async function searchPlacesInBounds(
   for (const endpoint of OVERPASS_ENDPOINTS) {
     if (signal?.aborted) return [];
     try {
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
-          Accept: 'application/json',
-        },
-        body: `data=${encodeURIComponent(ql)}`,
-        signal,
-      });
-
-      if (!res.ok) {
-        lastError = new Error(`Overpass HTTP ${res.status}`);
-        continue;
-      }
-
-      data = await res.json();
-      if (data && Array.isArray(data.elements)) {
-        break;
-      }
+      data = await fetchOverpassEndpoint(endpoint, ql, signal, 15000);
+      break;
     } catch (err: any) {
-      if (err?.name === 'AbortError') return [];
+      if (err?.name === 'AbortError' || signal?.aborted) return [];
+      lastError = err;
+    }
+  }
+
+  // If all mirrors hit transient rate-limits/504s, back off briefly and retry primary mirror once
+  if (!data && !signal?.aborted) {
+    try {
+      await sleepWithSignal(1800, signal);
+      data = await fetchOverpassEndpoint(OVERPASS_ENDPOINTS[0], ql, signal, 15000);
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || signal?.aborted) return [];
       lastError = err;
     }
   }
@@ -666,7 +759,9 @@ export async function searchPlacesInBounds(
   }
 
   venues.sort((a, b) => (a.distanceMeters ?? 999999) - (b.distanceMeters ?? 999999));
-  return venues.slice(0, 35);
+  const finalPlaces = venues.slice(0, 35);
+  overpassResultCache.set(cacheKey, { timestamp: Date.now(), places: finalPlaces });
+  return finalPlaces;
 }
 
 /**
