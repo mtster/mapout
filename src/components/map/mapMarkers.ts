@@ -1,6 +1,6 @@
 import React from 'react';
 import { Map as MapLibreMap, Marker } from 'maplibre-gl';
-import { LatLng, UserLocation } from '../../types';
+import { LatLng, UserLocation, VenueCategoryGroup, VenuePlace } from '../../types';
 import {
   IndexedRoute,
   calculateHaversineDistance,
@@ -629,4 +629,142 @@ export function updateDestinationMarker(
     destMarkerRef.current.setLngLat([destination.lng, destination.lat]);
     destMarkerRef.current.setDraggable(!isNavigating);
   }
+}
+
+const VENUE_CATEGORY_COLORS: Record<VenueCategoryGroup, { bg: string; ring: string }> = {
+  food: { bg: '#ea580c', ring: 'rgba(251, 146, 60, 0.45)' },
+  cafe: { bg: '#d97706', ring: 'rgba(251, 191, 36, 0.45)' },
+  fuel: { bg: '#059669', ring: 'rgba(52, 211, 153, 0.45)' },
+  shop: { bg: '#7c3aed', ring: 'rgba(167, 139, 250, 0.45)' },
+  park: { bg: '#16a34a', ring: 'rgba(74, 222, 128, 0.45)' },
+  health: { bg: '#e11d48', ring: 'rgba(251, 113, 133, 0.45)' },
+  hotel: { bg: '#4f46e5', ring: 'rgba(129, 140, 248, 0.45)' },
+  bank: { bg: '#0284c7', ring: 'rgba(56, 189, 248, 0.45)' },
+  place: { bg: '#0ea5e9', ring: 'rgba(56, 189, 248, 0.45)' },
+};
+
+function getVenueCategorySvg(group: VenueCategoryGroup): string {
+  switch (group) {
+    case 'cafe':
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 8h1a4 4 0 1 1 0 8h-1"/><path d="M3 8h14v9a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z"/><line x1="6" x2="6" y1="2" y2="4"/><line x1="10" x2="10" y1="2" y2="4"/><line x1="14" x2="14" y1="2" y2="4"/></svg>`;
+    case 'food':
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2v0a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/></svg>`;
+    case 'fuel':
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" x2="15" y1="22" y2="22"/><line x1="4" x2="14" y1="9" y2="9"/><path d="M14 22V4a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v18"/><path d="M14 13h2a2 2 0 0 1 2 2v2a2 2 0 0 0 2 2h0a2 2 0 0 0 2-2V9.83a2 2 0 0 0-.59-1.42L18 5"/></svg>`;
+    case 'shop':
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z"/><path d="M3 6h18"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>`;
+    case 'park':
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m17 14 3 3.3a1 1 0 0 1-.7 1.7H4.7a1 1 0 0 1-.7-1.7L7 14h-.3a1 1 0 0 1-.7-1.7L9 9h-.2A1 1 0 0 1 8 7.3L12 3l4 4.3a1 1 0 0 1-.8 1.7H15l3 3.3a1 1 0 0 1-.7 1.7H17Z"/><path d="M12 22v-3"/></svg>`;
+    case 'health':
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>`;
+    case 'hotel':
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/></svg>`;
+    case 'bank':
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="3" x2="21" y1="22" y2="22"/><line x1="6" x2="6" y1="18" y2="11"/><line x1="10" x2="10" y1="18" y2="11"/><line x1="14" x2="14" y1="18" y2="11"/><line x1="18" x2="18" y1="18" y2="11"/><polygon points="12 2 20 7 4 7"/></svg>`;
+    default:
+      return `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="3"/></svg>`;
+  }
+}
+
+/**
+ * Renders clickable OpenStreetMap Overpass venue pins on the map canvas during place exploration.
+ * Selecting a pin elevates it visually with a crisp name caption; clicking never drops a route pin accidentally.
+ */
+export function updateExploreVenueMarkers(
+  map: MapLibreMap,
+  venueMarkersRef: React.MutableRefObject<Map<string, Marker>>,
+  venues: VenuePlace[],
+  selectedVenueId: string | null,
+  isNavigating: boolean,
+  hasActiveDestination: boolean,
+  onSelectVenue: (venue: VenuePlace) => void
+) {
+  const showPins = !isNavigating && !hasActiveDestination && venues.length > 0;
+
+  if (!showPins) {
+    if (venueMarkersRef.current.size > 0) {
+      venueMarkersRef.current.forEach((m) => m.remove());
+      venueMarkersRef.current.clear();
+    }
+    return;
+  }
+
+  const nextIds = new Set(venues.map((v) => v.id));
+
+  // Remove stale markers no longer in current Overpass result set
+  venueMarkersRef.current.forEach((marker, id) => {
+    if (!nextIds.has(id)) {
+      marker.remove();
+      venueMarkersRef.current.delete(id);
+    }
+  });
+
+  venues.forEach((venue) => {
+    const isSelected = venue.id === selectedVenueId;
+    const palette = VENUE_CATEGORY_COLORS[venue.categoryGroup] || VENUE_CATEGORY_COLORS.place;
+    const existing = venueMarkersRef.current.get(venue.id);
+
+    const buildPinMarkup = (selected: boolean) => {
+      const size = selected ? 36 : 30;
+      const bg = selected ? '#0ea5e9' : palette.bg;
+      const border = selected ? '#ffffff' : '#09090b';
+      const shadow = selected
+        ? `0 0 0 4px rgba(56, 189, 248, 0.35), 0 8px 20px rgba(0, 0, 0, 0.7)`
+        : `0 4px 12px rgba(0, 0, 0, 0.65)`;
+
+      return `
+        <div class="flex flex-col items-center pointer-events-auto">
+          <div style="width:${size}px;height:${size}px;background:${bg};border:2.5px solid ${border};box-shadow:${shadow};" class="rounded-full flex items-center justify-center transition-transform duration-150 hover:scale-110 active:scale-95">
+            ${getVenueCategorySvg(venue.categoryGroup)}
+          </div>
+          <div class="mt-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold tracking-tight whitespace-nowrap max-w-[130px] truncate ${
+            selected
+              ? 'bg-zinc-950/95 text-white border border-sky-400/50 shadow-lg'
+              : 'bg-zinc-950/85 text-zinc-200 border border-white/10 shadow'
+          }" style="backdrop-filter: blur(8px);">
+            ${venue.name.replace(/</g, '&lt;').replace(/>/g, '&gt;')}
+          </div>
+        </div>
+      `;
+    };
+
+    if (!existing) {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.className = 'explore-venue-marker cursor-pointer select-none focus:outline-none';
+      el.style.zIndex = isSelected ? '30' : '10';
+      el.dataset.selected = String(isSelected);
+      (el as any).__venueData = venue;
+      el.innerHTML = buildPinMarkup(isSelected);
+      el.setAttribute('aria-label', `${venue.name} - ${venue.categoryLabel}`);
+
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const latestVenue = (el as any).__venueData as VenuePlace | undefined;
+        if (latestVenue) {
+          onSelectVenue(latestVenue);
+        }
+      });
+
+      const marker = new Marker({
+        element: el,
+        anchor: 'center',
+      })
+        .setLngLat([venue.lng, venue.lat])
+        .addTo(map);
+
+      venueMarkersRef.current.set(venue.id, marker);
+    } else {
+      existing.setLngLat([venue.lng, venue.lat]);
+      const el = existing.getElement();
+      (el as any).__venueData = venue;
+      el.setAttribute('aria-label', `${venue.name} - ${venue.categoryLabel}`);
+      const prevSelected = el.dataset.selected === 'true';
+      if (prevSelected !== isSelected) {
+        el.innerHTML = buildPinMarkup(isSelected);
+        el.style.zIndex = isSelected ? '30' : '10';
+      }
+      el.dataset.selected = String(isSelected);
+    }
+  });
 }

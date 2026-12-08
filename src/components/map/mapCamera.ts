@@ -1,5 +1,5 @@
 import { Map as MapLibreMap, LngLatBounds } from 'maplibre-gl';
-import { LatLng, RouteData } from '../../types';
+import { LatLng, RouteData, VenuePlace } from '../../types';
 import { smoothAngle } from '../../services/turfMathService';
 
 export interface SafePadding {
@@ -301,5 +301,121 @@ export function recenterMapCamera(
       ? { top: navTopPadding, bottom: 0, left: 0, right: 0 }
       : { top: 0, bottom: 0, left: 0, right: 0 },
     duration: 800,
+  });
+}
+
+/**
+ * Frames all discovered Overpass venues inside the unobstructed viewport (clearing top SearchBar
+ * and optional bottom PlaceDetailsSheet).
+ */
+export function fitExploreBounds(
+  map: MapLibreMap,
+  venues: VenuePlace[],
+  hasSelectedSheet = false,
+  duration = 700
+) {
+  if (!venues || venues.length === 0) return;
+
+  const container = map.getContainer();
+  const containerW = container?.clientWidth || window.innerWidth || 400;
+  const containerH = container?.clientHeight || window.innerHeight || 600;
+
+  const searchBar = document.getElementById('search-bar-container');
+  const topInset = (searchBar ? Math.round(searchBar.getBoundingClientRect().bottom) : 108) + 28;
+
+  let bottomInset = 48;
+  if (hasSelectedSheet) {
+    const placeSheet = document.getElementById('place-details-sheet');
+    if (placeSheet) {
+      const rect = placeSheet.getBoundingClientRect();
+      bottomInset = rect.top > 0 && rect.top < containerH ? Math.round(containerH - rect.top) + 24 : 320;
+    } else {
+      bottomInset = 320;
+    }
+  }
+
+  const padding: SafePadding = {
+    top: topInset,
+    bottom: Math.min(bottomInset, Math.round(containerH * 0.55)),
+    left: Math.max(Math.round(containerW * 0.08), 32),
+    right: Math.max(Math.round(containerW * 0.08), 68),
+  };
+
+  if (venues.length === 1) {
+    map.easeTo({
+      center: [venues[0].lng, venues[0].lat],
+      zoom: Math.max(map.getZoom(), 15.5),
+      bearing: 0,
+      pitch: 0,
+      padding,
+      duration,
+    });
+    return;
+  }
+
+  const bounds = new LngLatBounds();
+  venues.forEach((v) => bounds.extend([v.lng, v.lat]));
+
+  const transform = (map as any).transform;
+  const origPitch = transform ? transform.pitch : map.getPitch();
+  const origBearing = transform ? transform.bearing : map.getBearing();
+  const origPadding = transform ? { ...transform.padding } : { top: 0, bottom: 0, left: 0, right: 0 };
+
+  if (transform) {
+    transform.pitch = 0;
+    transform.bearing = 0;
+    transform.padding = { top: 0, bottom: 0, left: 0, right: 0 };
+  }
+
+  const targetCamera = map.cameraForBounds(bounds, {
+    padding,
+    maxZoom: 16,
+  });
+
+  if (transform) {
+    transform.pitch = origPitch;
+    transform.bearing = origBearing;
+    transform.padding = origPadding;
+  }
+
+  if (targetCamera && targetCamera.center && typeof targetCamera.zoom === 'number') {
+    map.easeTo({
+      center: targetCamera.center,
+      zoom: targetCamera.zoom,
+      bearing: 0,
+      pitch: 0,
+      padding: { top: 0, bottom: 0, left: 0, right: 0 },
+      duration,
+      easing: (t) => 1 - Math.pow(1 - t, 3),
+    });
+  }
+}
+
+/**
+ * Smoothly brings a tapped venue pin into the safe visual center above the PlaceDetailsSheet.
+ */
+export function focusVenueInSafeZone(map: MapLibreMap, venue: VenuePlace, duration = 450) {
+  const container = map.getContainer();
+  const containerH = container?.clientHeight || window.innerHeight || 600;
+  const searchBar = document.getElementById('search-bar-container');
+  const placeSheet = document.getElementById('place-details-sheet');
+
+  const topInset = (searchBar ? Math.round(searchBar.getBoundingClientRect().bottom) : 108) + 16;
+  const bottomInset = placeSheet
+    ? Math.max(180, Math.round(containerH - placeSheet.getBoundingClientRect().top) + 20)
+    : 280;
+
+  map.easeTo({
+    center: [venue.lng, venue.lat],
+    zoom: Math.max(map.getZoom(), 15.2),
+    pitch: 0,
+    padding: {
+      top: topInset,
+      bottom: Math.min(bottomInset, Math.round(containerH * 0.52)),
+      left: 24,
+      right: 64,
+    },
+    duration,
+    easing: (t) => 1 - Math.pow(1 - t, 3),
   });
 }

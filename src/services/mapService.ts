@@ -2,4 +2,5 @@
 export * from './geocodingService';
 export * from './routingService';
 export * from './turfMathService';
+export * from './overpassService';
 export * from '../utils/formatters';

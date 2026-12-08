@@ -1,13 +1,15 @@
-import React, { useState, useCallback, useEffect } from 'react';
+import React, { useState, useCallback, useEffect, useRef } from 'react';
 import { Map as MapLibreMap } from 'maplibre-gl';
-import { MapStyle, TravelMode, LatLng } from './types';
+import { MapStyle, TravelMode, LatLng, PlaceResult, VenuePlace } from './types';
 import { MapView } from './components/MapView';
 import { SearchBar } from './components/SearchBar';
 import { RouteBottomSheet } from './components/RouteBottomSheet';
+import { PlaceDetailsSheet } from './components/PlaceDetailsSheet';
 import { NavigationHUD } from './components/NavigationHUD';
 import { MapControls } from './components/MapControls';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { AttributionButton } from './components/AttributionButton';
+import { searchPlacesInBounds } from './services/mapService';
 import { useUserLocation } from './hooks/useUserLocation';
 import { useRoutePlanner } from './hooks/useRoutePlanner';
 import { useNavigationEngine } from './hooks/useNavigationEngine';
@@ -32,6 +34,16 @@ export default function App() {
   const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [isAttributionOpen, setIsAttributionOpen] = useState(false);
   const [isLayerMenuOpen, setIsLayerMenuOpen] = useState(false);
+
+  // Overpass API Multi-Pin Place Exploration state
+  const [explorePlaces, setExplorePlaces] = useState<VenuePlace[]>([]);
+  const [selectedVenue, setSelectedVenue] = useState<VenuePlace | null>(null);
+  const [activeExploreQuery, setActiveExploreQuery] = useState<string | null>(null);
+  const [isExploring, setIsExploring] = useState(false);
+  const [exploreStatusMessage, setExploreStatusMessage] = useState<string | null>(null);
+  const [showSearchThisArea, setShowSearchThisArea] = useState(false);
+  const exploreAbortRef = useRef<AbortController | null>(null);
+  const exploreSeqRef = useRef(0);
 
   // Prevent browser window bouncing on pull gestures
   useEffect(() => {
@@ -149,6 +161,119 @@ export default function App() {
     setIsStepsOpen((prev) => (typeof open === 'boolean' ? open : !prev));
   }, []);
 
+  const handleClearExplore = useCallback(() => {
+    if (exploreAbortRef.current) {
+      exploreAbortRef.current.abort();
+      exploreAbortRef.current = null;
+    }
+    exploreSeqRef.current += 1;
+    setExplorePlaces([]);
+    setSelectedVenue(null);
+    setActiveExploreQuery(null);
+    setIsExploring(false);
+    setExploreStatusMessage(null);
+    setShowSearchThisArea(false);
+  }, []);
+
+  const runExploreSearch = useCallback(
+    async (rawQuery: string) => {
+      const trimmed = rawQuery.trim();
+      if (trimmed.length < 2 || !mapInstance) return;
+
+      // Clear any previous routed destination so the explore pins can be browsed cleanly
+      if (selectedDestination) {
+        handleClearDestination();
+      }
+      if (exploreAbortRef.current) {
+        exploreAbortRef.current.abort();
+      }
+
+      setIsSearchOpen(false);
+      setIsAttributionOpen(false);
+      setIsLayerMenuOpen(false);
+      setShowSearchThisArea(false);
+      setExploreStatusMessage(null);
+      setActiveExploreQuery(trimmed);
+
+      const seq = ++exploreSeqRef.current;
+      const controller = new AbortController();
+      exploreAbortRef.current = controller;
+      setIsExploring(true);
+
+      try {
+        const bounds = mapInstance.getBounds();
+        const places = await searchPlacesInBounds(
+          trimmed,
+          {
+            south: bounds.getSouth(),
+            west: bounds.getWest(),
+            north: bounds.getNorth(),
+            east: bounds.getEast(),
+          },
+          userLocation ? [userLocation.lat, userLocation.lng] : undefined,
+          controller.signal
+        );
+
+        if (controller.signal.aborted || seq !== exploreSeqRef.current) return;
+
+        setExplorePlaces(places);
+        if (places.length === 0) {
+          setSelectedVenue(null);
+          setExploreStatusMessage(
+            'No matching places found in this map view. Pan or zoom out and tap "Search this area".'
+          );
+        } else if (places.length === 1) {
+          setSelectedVenue(places[0]);
+        } else {
+          setSelectedVenue(null);
+        }
+      } catch (err: any) {
+        if (err?.name !== 'AbortError' && seq === exploreSeqRef.current) {
+          setExploreStatusMessage('Could not load places right now. Please try again.');
+        }
+      } finally {
+        if (exploreAbortRef.current === controller) {
+          exploreAbortRef.current = null;
+        }
+        if (seq === exploreSeqRef.current) {
+          setIsExploring(false);
+        }
+      }
+    },
+    [mapInstance, selectedDestination, handleClearDestination, userLocation]
+  );
+
+  const handleSearchThisArea = useCallback(() => {
+    if (activeExploreQuery) {
+      runExploreSearch(activeExploreQuery);
+    }
+  }, [activeExploreQuery, runExploreSearch]);
+
+  const handleSelectAutocompletePlace = useCallback(
+    (place: PlaceResult) => {
+      handleClearExplore();
+      handleSelectPlace(place);
+    },
+    [handleClearExplore, handleSelectPlace]
+  );
+
+  const handleGetDirectionsFromVenue = useCallback(
+    (venue: VenuePlace) => {
+      handleClearExplore();
+      handleSelectPlace(venue);
+    },
+    [handleClearExplore, handleSelectPlace]
+  );
+
+  // Cleanup active Overpass requests on unmount
+  useEffect(() => {
+    return () => {
+      if (exploreAbortRef.current) {
+        exploreAbortRef.current.abort();
+      }
+    };
+  }, []);
+
   // Intercept map click to act as a cancel/dismiss gesture if any menu or search dropdown is open
   const handleMapClickIntercepted = useCallback(
     (coords: LatLng) => {
@@ -203,17 +328,34 @@ export default function App() {
         recenterTrigger={recenterTrigger}
         onBearingChange={setBearing}
         isRouteSheetCollapsed={isRouteSheetCollapsed}
+        hasExploreQuery={!!activeExploreQuery}
+        explorePlaces={explorePlaces}
+        selectedVenue={selectedVenue}
+        onSelectExploreVenue={(venue) => {
+          setIsSearchOpen(false);
+          setIsAttributionOpen(false);
+          setIsLayerMenuOpen(false);
+          setSelectedVenue(venue);
+        }}
+        onDismissSelectedVenue={() => setSelectedVenue(null)}
+        onExploreBoundsMoved={() => setShowSearchThisArea(true)}
       />
 
       {/* Top Search Bar (idle state) */}
       <SearchBar
         userLocation={userLocation ? [userLocation.lat, userLocation.lng] : null}
-        onSelectPlace={handleSelectPlace}
+        onSelectPlace={handleSelectAutocompletePlace}
         onClearDestination={handleClearDestination}
         selectedDestination={selectedDestination}
         isNavigating={isNavigating}
         isOpen={isSearchOpen}
         onOpenChange={setIsSearchOpen}
+        onExplorePlaces={runExploreSearch}
+        isExploring={isExploring}
+        exploreStatusMessage={exploreStatusMessage}
+        showSearchThisArea={showSearchThisArea}
+        onSearchThisArea={handleSearchThisArea}
+        onClearExplore={handleClearExplore}
       />
 
       {/* Attribution Button (Top-left below search bar) */}
@@ -252,12 +394,24 @@ export default function App() {
         onResetNorth={handleResetNorth}
         isNavigating={isNavigating}
         bearing={bearing}
-        hasActiveDestination={!!selectedDestination && !isNavigating}
+        hasActiveDestination={(!!selectedDestination || !!selectedVenue) && !isNavigating}
         isRouteSheetCollapsed={isRouteSheetCollapsed}
         isStepsOpen={isStepsOpen}
         isLayerMenuOpen={isLayerMenuOpen}
         onLayerMenuOpenChange={setIsLayerMenuOpen}
       />
+
+      {/* Overpass Venue Place Details Bottom Sheet */}
+      {!selectedDestination && (
+        <PlaceDetailsSheet
+          venue={selectedVenue}
+          venues={explorePlaces}
+          onSelectVenue={setSelectedVenue}
+          onGetDirections={handleGetDirectionsFromVenue}
+          onClose={() => setSelectedVenue(null)}
+          isNavigating={isNavigating}
+        />
+      )}
 
       {/* Native Route Bottom Sheet */}
       <RouteBottomSheet

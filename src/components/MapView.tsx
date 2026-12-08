@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useCallback } from 'react';
 import { Map as MapLibreMap, Marker } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
-import { LatLng, MapStyle, RouteData, UserLocation } from '../types';
+import { LatLng, MapStyle, RouteData, UserLocation, VenuePlace } from '../types';
 import { useExactViewport } from '../hooks/useExactViewport';
 import { buildIndexedRoute, IndexedRoute } from '../services/turfMathService';
 import {
@@ -14,8 +14,11 @@ import {
   getVisualMarkerState,
   getMarkerGlideDuration,
   updateDestinationMarker,
+  updateExploreVenueMarkers,
   fitRouteBounds,
   fitNavRouteOverview,
+  fitExploreBounds,
+  focusVenueInSafeZone,
   followNavigationCamera,
   recenterMapCamera,
 } from './map';
@@ -41,6 +44,12 @@ interface Props {
   recenterTrigger?: number;
   onBearingChange?: (bearing: number) => void;
   isRouteSheetCollapsed?: boolean;
+  hasExploreQuery?: boolean;
+  explorePlaces?: VenuePlace[];
+  selectedVenue?: VenuePlace | null;
+  onSelectExploreVenue?: (venue: VenuePlace) => void;
+  onDismissSelectedVenue?: () => void;
+  onExploreBoundsMoved?: () => void;
 }
 
 export const MapView: React.FC<Props> = ({
@@ -64,11 +73,18 @@ export const MapView: React.FC<Props> = ({
   recenterTrigger,
   onBearingChange,
   isRouteSheetCollapsed = false,
+  hasExploreQuery = false,
+  explorePlaces = [],
+  selectedVenue = null,
+  onSelectExploreVenue,
+  onDismissSelectedVenue,
+  onExploreBoundsMoved,
 }) => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapInstanceRef = useRef<MapLibreMap | null>(null);
   const userMarkerRef = useRef<Marker | null>(null);
   const destMarkerRef = useRef<Marker | null>(null);
+  const venueMarkersRef = useRef<Map<string, Marker>>(new Map());
   const routeRef = useRef<RouteData | null>(route);
   routeRef.current = route;
 
@@ -81,6 +97,8 @@ export const MapView: React.FC<Props> = ({
 
   const isInitialMountRef = useRef(true);
   const lastFramedDestKeyRef = useRef<string | null>(null);
+  const lastExploreBatchKeyRef = useRef<string | null>(null);
+  const isProgrammaticExploreMoveRef = useRef(false);
   const prevIsNavigatingRef = useRef(isNavigating);
   const lastFollowCameraKeyRef = useRef<string | null>(null);
 
@@ -120,6 +138,28 @@ export const MapView: React.FC<Props> = ({
 
   const isRouteSheetCollapsedRef = useRef(isRouteSheetCollapsed);
   isRouteSheetCollapsedRef.current = isRouteSheetCollapsed;
+
+  const explorePlacesRef = useRef(explorePlaces);
+  explorePlacesRef.current = explorePlaces;
+
+  const hasExploreQueryRef = useRef(hasExploreQuery);
+  hasExploreQueryRef.current = hasExploreQuery;
+
+  const selectedVenueRef = useRef(selectedVenue);
+  selectedVenueRef.current = selectedVenue;
+
+  const onSelectExploreVenueRef = useRef(onSelectExploreVenue);
+  onSelectExploreVenueRef.current = onSelectExploreVenue;
+
+  const onDismissSelectedVenueRef = useRef(onDismissSelectedVenue);
+  onDismissSelectedVenueRef.current = onDismissSelectedVenue;
+
+  const onExploreBoundsMovedRef = useRef(onExploreBoundsMoved);
+  onExploreBoundsMovedRef.current = onExploreBoundsMoved;
+
+  const handleMarkerSelectVenue = useCallback((venue: VenuePlace) => {
+    onSelectExploreVenueRef.current?.(venue);
+  }, []);
 
   // Frame-synced passed/remaining route updater: only triggered by actual visual marker progress
   const handleMarkerFrame = useCallback((visualPos: LatLng, visualDistMeters: number | null) => {
@@ -253,13 +293,31 @@ export const MapView: React.FC<Props> = ({
       cancelPendingClick();
     });
 
-    map.on('zoomend', () => {
+    map.on('zoomend', (e) => {
       lastGestureEndTime = Date.now();
       cancelPendingClick();
+      if (
+        e.originalEvent &&
+        !isNavigatingRef.current &&
+        !hasDestinationRef.current &&
+        (explorePlacesRef.current.length > 0 || hasExploreQueryRef.current) &&
+        !isProgrammaticExploreMoveRef.current
+      ) {
+        onExploreBoundsMovedRef.current?.();
+      }
     });
-    map.on('dragend', () => {
+    map.on('dragend', (e) => {
       lastGestureEndTime = Date.now();
       cancelPendingClick();
+      if (
+        e.originalEvent &&
+        !isNavigatingRef.current &&
+        !hasDestinationRef.current &&
+        (explorePlacesRef.current.length > 0 || hasExploreQueryRef.current) &&
+        !isProgrammaticExploreMoveRef.current
+      ) {
+        onExploreBoundsMovedRef.current?.();
+      }
     });
 
     // Detect user manual pan/zoom to suspend auto-centering & cancel clicks
@@ -324,6 +382,14 @@ export const MapView: React.FC<Props> = ({
           return;
         }
 
+        if (explorePlacesRef.current.length > 0) {
+          // In venue explore mode, tapping empty canvas dismisses an open venue sheet without wiping pins
+          if (selectedVenueRef.current) {
+            onDismissSelectedVenueRef.current?.();
+          }
+          return;
+        }
+
         onMapClickRef.current?.([clickedLat, clickedLng]);
       }, 190);
     });
@@ -348,6 +414,8 @@ export const MapView: React.FC<Props> = ({
       if (window.visualViewport) {
         window.visualViewport.removeEventListener('resize', handleResize);
       }
+      venueMarkersRef.current.forEach((m) => m.remove());
+      venueMarkersRef.current.clear();
       map.remove();
       mapInstanceRef.current = null;
     };
@@ -496,6 +564,64 @@ export const MapView: React.FC<Props> = ({
       (coords) => onMapClickRef.current?.(coords)
     );
   }, [destination, isNavigating]);
+
+  // 5b. Render and update Overpass explore venue markers
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map) return;
+    updateExploreVenueMarkers(
+      map,
+      venueMarkersRef,
+      explorePlaces,
+      selectedVenue?.id ?? null,
+      isNavigating,
+      hasDestination,
+      handleMarkerSelectVenue
+    );
+  }, [explorePlaces, selectedVenue, isNavigating, hasDestination, handleMarkerSelectVenue]);
+
+  // 5c. Auto-frame Overpass explore results when a new batch loads
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || isNavigating || hasDestination || explorePlaces.length === 0) {
+      if (explorePlaces.length === 0) {
+        lastExploreBatchKeyRef.current = null;
+      }
+      return;
+    }
+
+    const batchKey = explorePlaces.map((v) => v.id).join('|');
+    if (lastExploreBatchKeyRef.current === batchKey) return;
+    lastExploreBatchKeyRef.current = batchKey;
+
+    isProgrammaticExploreMoveRef.current = true;
+    const t = setTimeout(() => {
+      isProgrammaticExploreMoveRef.current = false;
+    }, 850);
+    fitExploreBounds(map, explorePlaces, !!selectedVenueRef.current, 650);
+    return () => clearTimeout(t);
+  }, [explorePlaces, isNavigating, hasDestination]);
+
+  // 5d. Focus selected venue pin in unobstructed zone above PlaceDetailsSheet
+  useEffect(() => {
+    const map = mapInstanceRef.current;
+    if (!map || !selectedVenue || isNavigating || hasDestination) return;
+
+    isProgrammaticExploreMoveRef.current = true;
+    const focusTimer = setTimeout(() => {
+      if (mapInstanceRef.current) {
+        focusVenueInSafeZone(mapInstanceRef.current, selectedVenue, 450);
+      }
+    }, 40);
+    const unlockTimer = setTimeout(() => {
+      isProgrammaticExploreMoveRef.current = false;
+    }, 600);
+
+    return () => {
+      clearTimeout(focusTimer);
+      clearTimeout(unlockTimer);
+    };
+  }, [selectedVenue?.id, isNavigating, hasDestination]);
 
   // 6. Navigation Follow Camera Engine (Synchronized to GPS cadence & deduplicated)
   useEffect(() => {

@@ -16,6 +16,53 @@ export interface PlaceResult {
   distanceMeters?: number;
 }
 
+export type VenueCategoryGroup =
+  | 'food'
+  | 'cafe'
+  | 'fuel'
+  | 'shop'
+  | 'park'
+  | 'health'
+  | 'hotel'
+  | 'bank'
+  | 'place';
+
+export interface OpeningHoursEvaluation {
+  isOpen: boolean | null;
+  statusLabel: string;
+  detailLabel: string;
+  raw: string;
+  schedule: { day: string; hours: string }[];
+}
+
+export interface VenuePlace extends PlaceResult {
+  osmType: 'node' | 'way' | 'relation';
+  osmId: number;
+  localName?: string;
+  categoryLabel: string;
+  categoryGroup: VenueCategoryGroup;
+  address?: string;
+  street?: string;
+  housenumber?: string;
+  openingHours?: OpeningHoursEvaluation;
+  phone?: string;
+  website?: string;
+  brand?: string;
+  cuisine?: string;
+  wheelchair?: string;
+  wifi?: string;
+  outdoorSeating?: boolean;
+  takeaway?: boolean;
+  driveThrough?: boolean;
+  delivery?: boolean;
+  imageTag?: string;
+  wikimediaCommons?: string;
+  wikidata?: string;
+  wikipedia?: string;
+  photos?: string[];
+  tags: Record<string, string>;
+}
+
 export interface RouteStep {
   id: string;
   instruction: string;
