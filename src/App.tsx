@@ -176,7 +176,7 @@ export default function App() {
   }, []);
 
   const runExploreSearch = useCallback(
-    async (rawQuery: string) => {
+    async (rawQuery: string, isAreaRefresh = false) => {
       const trimmed = rawQuery.trim();
       if (trimmed.length < 2 || !mapInstance) return;
 
@@ -211,7 +211,8 @@ export default function App() {
             east: bounds.getEast(),
           },
           userLocation ? [userLocation.lat, userLocation.lng] : undefined,
-          controller.signal
+          controller.signal,
+          { isStrictArea: isAreaRefresh }
         );
 
         if (controller.signal.aborted || seq !== exploreSeqRef.current) return;
@@ -245,7 +246,7 @@ export default function App() {
 
   const handleSearchThisArea = useCallback(() => {
     if (activeExploreQuery) {
-      runExploreSearch(activeExploreQuery);
+      runExploreSearch(activeExploreQuery, true);
     }
   }, [activeExploreQuery, runExploreSearch]);
 

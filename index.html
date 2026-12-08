@@ -7,7 +7,7 @@
     <meta name="description" content="A minimalist, dark-themed, ultra-lightweight PWA map and navigation app with route calculation, live turn-by-turn guidance, and destination search." />
     
     <!-- PWA & Mobile Web App settings for native iOS & Android feel -->
-    <meta name="theme-color" content="#0c121e" />
+    <meta name="theme-color" content="#000000" />
     <meta name="color-scheme" content="dark" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -19,6 +19,10 @@
       :root {
         --app-width: 100vw;
         --app-height: 100vh;
+      }
+      html, body, #root {
+        background-color: #000000;
+        color: #ffffff;
       }
     </style>
     <script>
@@ -54,7 +58,7 @@
     
     <link rel="icon" type="image/svg+xml" href="/vite.svg" />
   </head>
-  <body class="bg-white text-black m-0 p-0 overflow-hidden select-none touch-manipulation antialiased" style="-webkit-touch-callout: none; -webkit-user-select: none; user-select: none;">
+  <body class="bg-black text-white m-0 p-0 overflow-hidden select-none touch-manipulation antialiased" style="-webkit-touch-callout: none; -webkit-user-select: none; user-select: none;">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

@@ -344,7 +344,7 @@ export function fitExploreBounds(
   if (venues.length === 1) {
     map.easeTo({
       center: [venues[0].lng, venues[0].lat],
-      zoom: Math.max(map.getZoom(), 15.5),
+      zoom: Math.min(Math.max(map.getZoom(), 15), 16),
       bearing: 0,
       pitch: 0,
       padding,

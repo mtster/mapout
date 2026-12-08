@@ -509,6 +509,46 @@ out center tags 35;`;
 out center tags 35;`;
   }
 
+  if (lower === 'gym' || lower === 'fitness' || lower === 'სპორტდარბაზი' || lower === 'ფიტნესი') {
+    return `[out:json][timeout:14][bbox:${bbox}];
+(
+  nw["leisure"~"^(fitness_centre|sports_centre)$"];
+);
+out center tags 35;`;
+  }
+
+  if (lower === 'bakery' || lower === 'საცხობი') {
+    return `[out:json][timeout:14][bbox:${bbox}];
+(
+  nw["shop"="bakery"];
+);
+out center tags 35;`;
+  }
+
+  if (lower === 'parking' || lower === 'პარკინგი') {
+    return `[out:json][timeout:14][bbox:${bbox}];
+(
+  nw["amenity"="parking"];
+);
+out center tags 35;`;
+  }
+
+  if (lower === 'car wash' || lower === 'carwash' || lower === 'ავტოსამრეცხაო') {
+    return `[out:json][timeout:14][bbox:${bbox}];
+(
+  nw["amenity"="car_wash"];
+);
+out center tags 35;`;
+  }
+
+  if (lower === 'dentist' || lower === 'სტომატოლოგი') {
+    return `[out:json][timeout:14][bbox:${bbox}];
+(
+  nw["amenity"="dentist"];
+);
+out center tags 35;`;
+  }
+
   const pattern = buildBrandSpellingPattern(query);
   // IMPORTANT: Avoid key-regex filters like [~"^(name|brand)$"~"..."] which bypass Overpass indexes
   // and cause full-bbox tag scans (504 timeouts). Filter on exact indexed keys & POI way tags instead.
@@ -528,17 +568,46 @@ out center tags 35;`;
 out center tags 35;`;
 }
 
-function clampBoundingBox(bounds: MapViewportBounds): MapViewportBounds {
-  const MAX_LAT_SPAN = 0.16; // ~18km max span to keep Overpass scans fast & responsive
-  const MAX_LNG_SPAN = 0.22;
-  const centerLat = (bounds.south + bounds.north) * 0.5;
-  const centerLng = (bounds.west + bounds.east) * 0.5;
-  const latSpan = Math.min(Math.max(bounds.north - bounds.south, 0.015), MAX_LAT_SPAN);
-  const lngSpan = Math.min(Math.max(bounds.east - bounds.west, 0.02), MAX_LNG_SPAN);
+const DENSE_CATEGORY_TERMS = new Set([
+  'coffee', 'cafe', 'coffee cafe', 'კაფე', 'ყავა',
+  'restaurant food', 'food', 'restaurant', 'restaurants', 'რესტორანი',
+  'gas station ev charger', 'fuel', 'gas', 'gas station', 'ev', 'ev charger', 'ბენზინი',
+  'supermarket grocery', 'groceries', 'grocery', 'supermarket', 'მარკეტი',
+  'park nature', 'park', 'parks', 'nature', 'პარკი',
+  'pharmacy', 'drugstore', 'აფთიაქი',
+  'hotel', 'hotels', 'სასტუმრო',
+  'atm', 'bank', 'banks', 'ბანკი',
+  'hospital', 'clinic', 'კლინიკა',
+  'gym', 'fitness', 'სპორტდარბაზი', 'ფიტნესი',
+  'bakery', 'საცხობი',
+  'parking', 'პარკინგი',
+  'car wash', 'carwash', 'ავტოსამრეცხაო',
+  'dentist', 'სტომატოლოგი',
+]);
+
+function buildBoundsForTier(
+  bounds: MapViewportBounds,
+  minLatSpan: number,
+  minLngSpan: number,
+  maxLatSpan: number,
+  maxLngSpan: number,
+  userCoords?: LatLng
+): MapViewportBounds {
+  const rawLatSpan = Math.abs(bounds.north - bounds.south);
+  const rawLngSpan = Math.abs(bounds.east - bounds.west);
+
+  // If the map is zoomed out to country/globe level (> 1.5 deg) and we have GPS,
+  // anchor adaptive search around the user's real location just like Google Maps.
+  const useGpsAnchor = !!userCoords && (rawLatSpan > 1.5 || rawLngSpan > 1.5);
+  const centerLat = useGpsAnchor ? userCoords[0] : (bounds.south + bounds.north) * 0.5;
+  const centerLng = useGpsAnchor ? userCoords[1] : (bounds.west + bounds.east) * 0.5;
+
+  const latSpan = Math.min(Math.max(rawLatSpan, minLatSpan), maxLatSpan);
+  const lngSpan = Math.min(Math.max(rawLngSpan, minLngSpan), maxLngSpan);
 
   return {
-    south: centerLat - latSpan * 0.5,
-    north: centerLat + latSpan * 0.5,
+    south: Math.max(-85, centerLat - latSpan * 0.5),
+    north: Math.min(85, centerLat + latSpan * 0.5),
     west: centerLng - lngSpan * 0.5,
     east: centerLng + lngSpan * 0.5,
   };
@@ -606,41 +675,26 @@ async function fetchOverpassEndpoint(
   }
 }
 
-/**
- * Searches matching real-world venues inside the visible map viewport using the free
- * OpenStreetMap Overpass API, extracting full rich metadata (hours, address, phone, website, tags).
- */
-export async function searchPlacesInBounds(
-  query: string,
-  bounds: MapViewportBounds,
-  userCoords?: LatLng,
+async function runOverpassWithFallback(
+  ql: string,
+  startOffset = 0,
   signal?: AbortSignal
-): Promise<VenuePlace[]> {
-  const trimmed = query.trim();
-  if (!trimmed || trimmed.length < 2) return [];
-  if (signal?.aborted) return [];
-
-  const safeBounds = clampBoundingBox(bounds);
-  const bboxStr = `${safeBounds.south.toFixed(5)},${safeBounds.west.toFixed(5)},${safeBounds.north.toFixed(5)},${safeBounds.east.toFixed(5)}`;
-  const cacheKey = `${trimmed.toLowerCase()}|${safeBounds.south.toFixed(2)},${safeBounds.west.toFixed(2)},${safeBounds.north.toFixed(2)},${safeBounds.east.toFixed(2)}`;
-
-  const cached = overpassResultCache.get(cacheKey);
-  if (cached && Date.now() - cached.timestamp < OVERPASS_CACHE_TTL_MS) {
-    return cached.places;
-  }
-
-  const ql = buildOverpassQuery(trimmed, bboxStr);
-
+): Promise<any> {
   let data: any = null;
   let lastError: unknown = null;
 
-  for (const endpoint of OVERPASS_ENDPOINTS) {
-    if (signal?.aborted) return [];
+  const orderedEndpoints = [
+    ...OVERPASS_ENDPOINTS.slice(startOffset % OVERPASS_ENDPOINTS.length),
+    ...OVERPASS_ENDPOINTS.slice(0, startOffset % OVERPASS_ENDPOINTS.length),
+  ];
+
+  for (const endpoint of orderedEndpoints) {
+    if (signal?.aborted) return null;
     try {
       data = await fetchOverpassEndpoint(endpoint, ql, signal, 15000);
       break;
     } catch (err: any) {
-      if (err?.name === 'AbortError' || signal?.aborted) return [];
+      if (err?.name === 'AbortError' || signal?.aborted) return null;
       lastError = err;
     }
   }
@@ -651,19 +705,94 @@ export async function searchPlacesInBounds(
       await sleepWithSignal(1800, signal);
       data = await fetchOverpassEndpoint(OVERPASS_ENDPOINTS[0], ql, signal, 15000);
     } catch (err: any) {
-      if (err?.name === 'AbortError' || signal?.aborted) return [];
+      if (err?.name === 'AbortError' || signal?.aborted) return null;
       lastError = err;
     }
   }
 
   if (!data || !Array.isArray(data.elements)) {
     if (lastError) throw lastError;
+    return { elements: [] };
+  }
+
+  return data;
+}
+
+/**
+ * Searches matching real-world venues using the free OpenStreetMap Overpass API.
+ * Behaves like Google Maps: independent of zoom level, it searches nearby first and
+ * automatically expands outward across the wider district / whole city if needed.
+ * When `isStrictArea` is true ("Search this area"), it honors the visible area bounds directly.
+ */
+export async function searchPlacesInBounds(
+  query: string,
+  bounds: MapViewportBounds,
+  userCoords?: LatLng,
+  signal?: AbortSignal,
+  options?: { isStrictArea?: boolean }
+): Promise<VenuePlace[]> {
+  const trimmed = query.trim();
+  if (!trimmed || trimmed.length < 2) return [];
+  if (signal?.aborted) return [];
+
+  const isDenseCat = DENSE_CATEGORY_TERMS.has(trimmed.toLowerCase());
+  const isStrict = options?.isStrictArea === true;
+
+  // Build progressive search radii:
+  // - Strict ("Search this area"): honor framed viewport (min ~850m, max ~18km)
+  // - Dense categories ("Coffee", "Food", etc.): ~3km neighborhood first -> auto-expand ~18km city-wide if 0 found
+  // - Named brands / text ("McDonald's", "Carrefour", etc.): ~7km district first -> auto-expand ~18km city-wide if 0 found
+  const tiers: MapViewportBounds[] = isStrict
+    ? [buildBoundsForTier(bounds, 0.008, 0.01, 0.16, 0.22, userCoords)]
+    : isDenseCat
+    ? [
+        buildBoundsForTier(bounds, 0.028, 0.036, 0.14, 0.18, userCoords),
+        buildBoundsForTier(bounds, 0.16, 0.22, 0.16, 0.22, userCoords),
+      ]
+    : [
+        buildBoundsForTier(bounds, 0.065, 0.09, 0.16, 0.22, userCoords),
+        buildBoundsForTier(bounds, 0.16, 0.22, 0.16, 0.22, userCoords),
+      ];
+
+  let data: any = null;
+  let activeBounds = tiers[0];
+  let cacheKey = '';
+  let prevBboxStr = '';
+
+  for (let i = 0; i < tiers.length; i++) {
+    if (signal?.aborted) return [];
+    activeBounds = tiers[i];
+    const bboxStr = `${activeBounds.south.toFixed(5)},${activeBounds.west.toFixed(5)},${activeBounds.north.toFixed(5)},${activeBounds.east.toFixed(5)}`;
+    if (bboxStr === prevBboxStr) continue;
+    prevBboxStr = bboxStr;
+
+    cacheKey = `${trimmed.toLowerCase()}|${activeBounds.south.toFixed(2)},${activeBounds.west.toFixed(2)},${activeBounds.north.toFixed(2)},${activeBounds.east.toFixed(2)}`;
+    const cached = overpassResultCache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < OVERPASS_CACHE_TTL_MS) {
+      if (cached.places.length > 0 || i === tiers.length - 1) {
+        return cached.places;
+      }
+      continue;
+    }
+
+    const ql = buildOverpassQuery(trimmed, bboxStr);
+    // Rotate endpoint on expansion pass to avoid tripping same-mirror rapid-burst limits
+    const resData = await runOverpassWithFallback(ql, i, signal);
+    if (signal?.aborted || !resData) return [];
+
+    data = resData;
+    if (data.elements && data.elements.length > 0) {
+      break;
+    }
+  }
+
+  if (!data || !Array.isArray(data.elements)) {
     return [];
   }
 
   const refCenter: LatLng = userCoords || [
-    (safeBounds.south + safeBounds.north) * 0.5,
-    (safeBounds.west + safeBounds.east) * 0.5,
+    (activeBounds.south + activeBounds.north) * 0.5,
+    (activeBounds.west + activeBounds.east) * 0.5,
   ];
 
   const seenCoords = new Set<string>();

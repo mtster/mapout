@@ -23,7 +23,7 @@ body,
   overscroll-behavior-y: none !important;
   overscroll-behavior-x: none !important;
   touch-action: none;
-  background-color: #0c121e;
+  background-color: #000000;
   color: #ffffff;
   user-select: none;
   -webkit-user-select: none;
@@ -53,7 +53,7 @@ main,
   width: var(--app-width, 100vw) !important;
   height: var(--app-height, 100vh) !important;
   overflow: hidden !important;
-  background-color: #0c121e !important;
+  background-color: #000000 !important;
   touch-action: none;
 }
 
