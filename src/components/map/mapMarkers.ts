@@ -24,6 +24,7 @@ interface UserMarkerAnimationState {
   startDist: number;
   currentDist: number;
   targetDist: number;
+  lastRawDist: number | null;
   // Coordinate fallback interpolation state
   startLng: number;
   startLat: number;
@@ -53,6 +54,7 @@ const markerAnimState: UserMarkerAnimationState = {
   startDist: 0,
   currentDist: 0,
   targetDist: 0,
+  lastRawDist: null,
   startLng: 0,
   startLat: 0,
   currentLng: 0,
@@ -88,7 +90,7 @@ export function getVisualMarkerState(): {
 }
 
 export function getMarkerGlideDuration(): number {
-  return Math.min(Math.max(Math.round(markerAnimState.smoothedCadenceMs * 0.78), 320), 1100);
+  return Math.min(Math.max(Math.round(markerAnimState.smoothedCadenceMs * 1.05), 550), 1400);
 }
 
 /**
@@ -251,6 +253,7 @@ export function updateUserLocationMarker(
     markerAnimState.targetLat = activeLoc[0];
     markerAnimState.lastUpdateTimestamp = 0;
     markerAnimState.lastRouteSplitDist = -1;
+    markerAnimState.lastRawDist = null;
     markerAnimState.routeKey = null;
     markerAnimState.mode = 'coords';
     syncUserMarkerHeadingRotation(map, userMarkerRef, heading);
@@ -280,6 +283,7 @@ export function updateUserLocationMarker(
       markerAnimState.startDist = targetRouteDistMeters;
       markerAnimState.currentDist = targetRouteDistMeters;
       markerAnimState.targetDist = targetRouteDistMeters;
+      markerAnimState.lastRawDist = targetRouteDistMeters;
       markerAnimState.currentLat = pt[0];
       markerAnimState.currentLng = pt[1];
       markerAnimState.lastRouteSplitDist = targetRouteDistMeters;
@@ -291,17 +295,19 @@ export function updateUserLocationMarker(
       markerAnimState.mode = 'route';
       const curDist = wasCoordsMode ? targetRouteDistMeters : markerAnimState.currentDist;
 
-      // Ignore duplicate React renders with unchanged target distance
-      if (!wasCoordsMode && Math.abs(targetRouteDistMeters - markerAnimState.targetDist) < 0.05 && markerAnimState.speed < 1.5) {
+      // Ignore redundant React re-renders when raw route distance hasn't changed,
+      // so unrelated prop updates never interrupt or restart an active smooth glide
+      if (
+        !wasCoordsMode &&
+        markerAnimState.lastRawDist !== null &&
+        Math.abs(targetRouteDistMeters - markerAnimState.lastRawDist) < 0.05
+      ) {
         syncUserMarkerHeadingRotation(map, userMarkerRef, heading);
         return;
       }
 
-      // Suppress tiny backward GPS noise (< 12m) when stationary or creeping
-      let effectiveRawDist = targetRouteDistMeters;
-      if (!wasCoordsMode && effectiveRawDist < curDist && curDist - effectiveRawDist < 14) {
-        effectiveRawDist = curDist;
-      }
+      const prevRawDist = markerAnimState.lastRawDist;
+      markerAnimState.lastRawDist = targetRouteDistMeters;
 
       const rawDeltaMs =
         markerAnimState.lastUpdateTimestamp > 0 ? now - markerAnimState.lastUpdateTimestamp : 950;
@@ -311,45 +317,64 @@ export function updateUserLocationMarker(
         markerAnimState.smoothedCadenceMs = 0.35 * clamped + 0.65 * markerAnimState.smoothedCadenceMs;
       }
 
-      // Compute reliable along-route speed (m/s) from GPS speed or implied distance delta
+      // Compute reliable along-route speed (m/s) from sensor speed or delta between raw GPS fixes
       const sensorSpeedMps = currentSpeed > 0 ? currentSpeed / 3.6 : 0;
+      const deltaRawMeters =
+        prevRawDist !== null && targetRouteDistMeters > prevRawDist ? targetRouteDistMeters - prevRawDist : 0;
       const impliedSpeedMps =
-        rawDeltaMs >= 180 && rawDeltaMs <= 2500 && targetRouteDistMeters > curDist - 2
-          ? Math.max(0, (targetRouteDistMeters - markerAnimState.startDist) / (rawDeltaMs / 1000))
-          : 0;
+        rawDeltaMs >= 180 && rawDeltaMs <= 2500 ? deltaRawMeters / (rawDeltaMs / 1000) : 0;
       const effectiveSpeedMps = Math.min(Math.max(sensorSpeedMps, impliedSpeedMps), 45);
 
-      // Phase-locked velocity lead along the curved Turf IndexedRoute:
-      // Projects ~0.48s ahead when moving (>= 1.5 m/s) to cancel out CoreLocation filter/dispatch latency
-      // so the visual dot lands directly on the vehicle's real-world position on turns and straights.
-      const horizonSec = Math.min(markerAnimState.smoothedCadenceMs / 1000, 1.3);
-      const leadSec = effectiveSpeedMps >= 1.5 ? Math.min(0.55, horizonSec * 0.55) : 0;
-      const predictiveTargetDist = Math.min(
-        indexedRoute.totalMeters,
-        effectiveRawDist + effectiveSpeedMps * leadSec
-      );
-      const finalTargetDist =
-        targetRouteDistMeters < curDist - 14
-          ? predictiveTargetDist
-          : Math.max(curDist, predictiveTargetDist);
-      const deltaMeters = Math.abs(finalTargetDist - curDist);
-
-      if (deltaMeters > 600 || wasCoordsMode) {
+      // Large discontinuity (>600m) or initial switch onto route: snap cleanly
+      if (wasCoordsMode || Math.abs(targetRouteDistMeters - curDist) > 600) {
         if (markerAnimState.rafId) {
           cancelAnimationFrame(markerAnimState.rafId);
           markerAnimState.rafId = null;
         }
-        const pt = getPointAtRouteDistance(indexedRoute, effectiveRawDist);
-        markerAnimState.startDist = effectiveRawDist;
-        markerAnimState.currentDist = effectiveRawDist;
-        markerAnimState.targetDist = effectiveRawDist;
+        const pt = getPointAtRouteDistance(indexedRoute, targetRouteDistMeters);
+        markerAnimState.startDist = targetRouteDistMeters;
+        markerAnimState.currentDist = targetRouteDistMeters;
+        markerAnimState.targetDist = targetRouteDistMeters;
         markerAnimState.currentLat = pt[0];
         markerAnimState.currentLng = pt[1];
         marker.setLngLat([pt[1], pt[0]]);
-        markerAnimState.onFrame?.(pt, effectiveRawDist);
+        markerAnimState.onFrame?.(pt, targetRouteDistMeters);
         syncUserMarkerHeadingRotation(map, userMarkerRef, heading);
         return;
       }
+
+      // Continuous Phase-Locked Constant-Velocity Horizon:
+      // Glides linearly over `horizonSec = cadence * 1.15` (longer than 1 GPS interval so the dot NEVER stops
+      // waiting for the next packet), targeting `rawDist + v * (latencyCompensation + horizonSec)`.
+      // Next GPS packet naturally lands right around `curDist`, seamlessly continuing at constant speed!
+      const horizonMs = Math.min(Math.max(markerAnimState.smoothedCadenceMs * 1.15, 600), 1650);
+      const horizonSec = horizonMs / 1000;
+      const isMoving = effectiveSpeedMps >= 1.1; // ~4 km/h
+      const latencyCompSec = isMoving ? 0.42 : 0;
+
+      const desiredGoalDist = isMoving
+        ? Math.min(
+            indexedRoute.totalMeters,
+            targetRouteDistMeters + effectiveSpeedMps * (latencyCompSec + horizonSec)
+          )
+        : targetRouteDistMeters;
+
+      let finalTargetDist: number;
+      if (targetRouteDistMeters < curDist - 14) {
+        // Real large backward correction (>14m)
+        finalTargetDist = desiredGoalDist;
+      } else if (isMoving) {
+        // Never allow target to go behind curDist while moving smoothly; keep gentle minimum forward motion
+        finalTargetDist = Math.min(
+          indexedRoute.totalMeters,
+          Math.max(desiredGoalDist, curDist + effectiveSpeedMps * 0.35 * horizonSec)
+        );
+      } else {
+        // Stationary: suppress tiny backward GPS wobble (<14m) and settle calmly
+        finalTargetDist = targetRouteDistMeters < curDist ? curDist : desiredGoalDist;
+      }
+
+      const deltaMeters = Math.abs(finalTargetDist - curDist);
 
       if (deltaMeters < 0.05) {
         if (markerAnimState.rafId) {
@@ -374,8 +399,7 @@ export function updateUserLocationMarker(
       markerAnimState.startDist = curDist;
       markerAnimState.targetDist = finalTargetDist;
       markerAnimState.startTime = now;
-      // Tight catch-up cadence so the dot never lags behind a new GPS fix
-      markerAnimState.duration = Math.min(Math.max(markerAnimState.smoothedCadenceMs * 0.85, 320), 1250);
+      markerAnimState.duration = horizonMs;
 
       const animateRouteGlide = (frameTime: number) => {
         const activeIdxRoute = markerAnimState.indexedRoute;
@@ -390,20 +414,10 @@ export function updateUserLocationMarker(
         let nextDist: number;
         let shouldContinue = false;
 
-        if (progress <= 1) {
-          // Slight front-loaded easing so any lag error closes within the first ~350ms
-          const eased = progress + 0.14 * Math.sin(Math.PI * progress);
-          nextDist = markerAnimState.startDist + distSpan * Math.min(1, eased);
+        if (progress < 1) {
+          // Pure constant-velocity linear interpolation: zero surge, zero braking between GPS updates
+          nextDist = markerAnimState.startDist + distSpan * Math.max(0, progress);
           shouldContinue = true;
-        } else if (markerAnimState.speed >= 4 && distSpan > 0) {
-          // Minimal along-route coasting if next GPS packet arrives slightly late
-          const extra = Math.min(progress - 1, 0.22);
-          const dampedExtra = extra * Math.exp(-extra * 5);
-          nextDist = Math.min(
-            activeIdxRoute.totalMeters,
-            markerAnimState.targetDist + distSpan * dampedExtra
-          );
-          shouldContinue = extra < 0.22 && nextDist < activeIdxRoute.totalMeters;
         } else {
           nextDist = markerAnimState.targetDist;
           shouldContinue = false;
@@ -444,8 +458,9 @@ export function updateUserLocationMarker(
       markerAnimState.rafId = requestAnimationFrame(animateRouteGlide);
     }
   } else {
-    // Off-route or unindexed coordinate fallback: 60 FPS responsive coordinate glide
+    // Off-route or unindexed coordinate fallback: 60 FPS continuous linear coordinate glide
     markerAnimState.mode = 'coords';
+    markerAnimState.lastRawDist = null;
     const targetLng = activeLoc[1];
     const targetLat = activeLoc[0];
 
@@ -504,7 +519,7 @@ export function updateUserLocationMarker(
       markerAnimState.targetLng = targetLng;
       markerAnimState.targetLat = targetLat;
       markerAnimState.startTime = now;
-      markerAnimState.duration = Math.min(Math.max(markerAnimState.smoothedCadenceMs * 0.72, 280), 950);
+      markerAnimState.duration = Math.min(Math.max(markerAnimState.smoothedCadenceMs * 1.05, 550), 1400);
 
       const animateCoordGlide = (frameTime: number) => {
         const elapsed = frameTime - markerAnimState.startTime;

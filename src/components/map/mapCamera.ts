@@ -250,7 +250,7 @@ export function followNavigationCamera(
   targetCoord: LatLng,
   targetHeading: number | null | undefined,
   standardNavZoom: number,
-  durationMs = 800
+  durationMs = 1000
 ) {
   const currentBearing = map.getBearing();
   let bearingToUse = currentBearing;
@@ -271,7 +271,7 @@ export function followNavigationCamera(
     bearing: bearingToUse,
     pitch: 48,
     padding: { top: navTopPadding, bottom: 0, left: 0, right: 0 },
-    duration: Math.min(durationMs, 820),
+    duration: durationMs,
     easing: (t) => t, // Constant velocity linear pacing
   });
 }
